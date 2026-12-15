@@ -11,8 +11,9 @@ NUM_RUNS = 100
 NUM_WAVES = 50
 NUM_POINTS = 10
 HIDDEN_SIZE = 16
-MIN_EPOCHS = 1
-MAX_EPOCHS = 50
+EPOCH_COUNTS = (10, 20, 30, 40, 50)
+EPOCH_COLORS = ("#0072B2", "#E69F00", "#009E73", "#CC79A7", "#D55E00")
+EPOCH_MARKERS = ("o", "s", "^", "D", "v")
 LEARNING_RATE = 0.01
 BASE_SEED = 1
 DEVICE = torch.device("cpu")
@@ -41,18 +42,13 @@ SCENARIOS = (
 
 
 def generate_wave_parameters(seed):
-    """Create the seeded, shuffled wave sequence used for each run."""
+    """Create the shared pool of wave parameters."""
     rng = np.random.default_rng(seed)
-    parameters = {
+    return {
         "amplitudes": rng.uniform(*AMPLITUDE_RANGE, NUM_WAVES),
         "offsets": rng.uniform(*OFFSET_RANGE, NUM_WAVES),
         "frequencies": rng.uniform(*FREQUENCY_RANGE, NUM_WAVES),
         "phases": rng.uniform(*PHASE_RANGE, NUM_WAVES),
-    }
-    wave_order = rng.permutation(NUM_WAVES)
-    return {
-        name: values[wave_order]
-        for name, values in parameters.items()
     }
 
 
@@ -134,11 +130,26 @@ def run_trial(
 
 
 def run_epoch_sweep():
-    """Run every epoch budget with paired seeds and wave sequences."""
+    """Run each epoch budget with an independent shuffle for every run."""
     seeds = range(BASE_SEED, BASE_SEED + NUM_RUNS)
-    parameters_by_seed = {
-        seed: generate_wave_parameters(seed) for seed in seeds
-    }
+    wave_pool = generate_wave_parameters(BASE_SEED)
+    order_rng = np.random.default_rng(BASE_SEED + NUM_RUNS)
+    used_orders = set()
+    parameters_by_run_and_epoch = {}
+    for epoch_count in EPOCH_COUNTS:
+        for seed in seeds:
+            wave_order = tuple(
+                int(index) for index in order_rng.permutation(NUM_WAVES)
+            )
+            while wave_order in used_orders:
+                wave_order = tuple(
+                    int(index) for index in order_rng.permutation(NUM_WAVES)
+                )
+            used_orders.add(wave_order)
+            parameters_by_run_and_epoch[(seed, epoch_count)] = {
+                name: values[list(wave_order)]
+                for name, values in wave_pool.items()
+            }
     results = {}
 
     for (
@@ -151,11 +162,11 @@ def run_epoch_sweep():
         print(f"Running scenario: {name}")
         epoch_results = {"initial": [], "final": [], "baseline": []}
 
-        for epoch_count in range(MIN_EPOCHS, MAX_EPOCHS + 1):
+        for epoch_count in EPOCH_COUNTS:
             trials = [
                 run_trial(
                     seed,
-                    parameters_by_seed[seed],
+                    parameters_by_run_and_epoch[(seed, epoch_count)],
                     epoch_count,
                     vary_amplitude,
                     vary_frequency,
@@ -169,8 +180,7 @@ def run_epoch_sweep():
                     np.stack([trial[metric_index] for trial in trials])
                 )
 
-            if epoch_count % 10 == 0 or epoch_count == MAX_EPOCHS:
-                print(f"  Completed epoch budgets through {epoch_count}")
+            print(f"  Completed {epoch_count} epochs per wave")
 
         results[name] = {
             metric_name: np.stack(values)
@@ -180,118 +190,44 @@ def run_epoch_sweep():
     return results
 
 
-def plot_epoch_summary(results):
-    """Show initial loss and warm-start advantage against epoch budget."""
-    epoch_counts = np.arange(MIN_EPOCHS, MAX_EPOCHS + 1)
-    figure, axes = plt.subplots(2, 1, figsize=(11, 9), sharex=True)
+def plot_initial_losses_by_wave(results):
+    """Plot initial losses by wave position in a separate figure per scenario."""
+    wave_positions = np.arange(1, NUM_WAVES + 1)
 
     for name, run_results in results.items():
-        initial = run_results["initial"][:, :, 1:]
-        baseline = run_results["baseline"][:, :, 1:]
-        advantage_per_run = (baseline - initial).mean(axis=2)
+        figure, axis = plt.subplots(figsize=(10, 6), constrained_layout=True)
+        initial_by_wave = run_results["initial"].mean(axis=1)
+        baseline_by_wave = run_results["baseline"].mean(axis=(0, 1))
 
-        mean_initial = initial.mean(axis=(1, 2))
-        mean_baseline = baseline.mean(axis=(1, 2))
-        mean_advantage = advantage_per_run.mean(axis=1)
-        std_advantage = advantage_per_run.std(axis=1)
+        for epoch_index, epoch_count in enumerate(EPOCH_COUNTS):
+            axis.plot(
+                wave_positions,
+                initial_by_wave[epoch_index],
+                color=EPOCH_COLORS[epoch_index],
+                marker=EPOCH_MARKERS[epoch_index],
+                markevery=5,
+                markersize=4,
+                linewidth=1.5,
+                label=f"{epoch_count} epochs",
+            )
 
-        axes[0].plot(
-            epoch_counts,
-            mean_initial,
-            label=f"{name}: sequential initial",
+        axis.plot(
+            wave_positions,
+            baseline_by_wave,
+            color="#4D4D4D",
+            linestyle="--",
+            linewidth=1.8,
+            label="Random-init baseline",
         )
-        axes[0].plot(
-            epoch_counts,
-            mean_baseline,
-            linestyle=":",
-            alpha=0.8,
-            label=f"{name}: random baseline",
+        axis.set_title(
+            f"{name}: initial loss across {NUM_WAVES} wave positions "
+            f"(averaged over {NUM_RUNS} runs)"
         )
-        axes[1].plot(epoch_counts, mean_advantage, label=name)
-        axes[1].fill_between(
-            epoch_counts,
-            mean_advantage - std_advantage,
-            mean_advantage + std_advantage,
-            alpha=0.15,
-        )
-
-        best_index = int(np.argmax(mean_advantage))
-        print(
-            f"{name}: highest mean warm-start advantage at "
-            f"{epoch_counts[best_index]} epochs per wave "
-            f"(mean advantage {mean_advantage[best_index]:.6f})"
-        )
-
-    axes[0].set_ylabel("Mean initial MSE")
-    axes[0].set_title(
-        "Initial loss averaged over waves 2–"
-        f"{NUM_WAVES}, across {NUM_RUNS} runs"
-    )
-    axes[0].grid(alpha=0.25)
-    axes[0].legend(fontsize="small", ncol=2)
-
-    axes[1].axhline(0, color="black", linewidth=1, linestyle="--")
-    axes[1].set_xlabel("Training epochs per wave")
-    axes[1].set_ylabel("Baseline initial MSE - sequential initial MSE")
-    axes[1].set_title(
-        "Positive values mean previous-wave training improved the starting loss"
-    )
-    axes[1].grid(alpha=0.25)
-    axes[1].legend()
-
-    figure.tight_layout()
-    plt.show()
-
-
-def plot_advantage_heatmaps(results):
-    """Show how warm-start advantage varies by epoch budget and wave."""
-    heatmaps = {
-        name: (
-            run_results["baseline"] - run_results["initial"]
-        ).mean(axis=1)
-        for name, run_results in results.items()
-    }
-    color_limit = max(
-        np.max(np.abs(values))
-        for values in heatmaps.values()
-    )
-
-    figure, axes = plt.subplots(
-        2,
-        2,
-        figsize=(12, 9),
-        sharex=True,
-        sharey=True,
-        constrained_layout=True,
-    )
-    image = None
-    for axis, (name, values) in zip(axes.flat, heatmaps.items()):
-        image = axis.imshow(
-            values.T,
-            origin="lower",
-            aspect="auto",
-            extent=(
-                MIN_EPOCHS - 0.5,
-                MAX_EPOCHS + 0.5,
-                0.5,
-                NUM_WAVES + 0.5,
-            ),
-            cmap="coolwarm",
-            vmin=-color_limit,
-            vmax=color_limit,
-        )
-        axis.set_title(name)
-        axis.set_xlabel("Training epochs per wave")
-        axis.set_ylabel("Wave number")
-        axis.set_xticks(np.arange(MIN_EPOCHS, MAX_EPOCHS + 1, 10))
-        axis.set_yticks(np.arange(1, NUM_WAVES + 1, 10))
-
-    figure.colorbar(
-        image,
-        ax=axes.ravel().tolist(),
-        label="Baseline MSE - sequential initial MSE",
-    )
-    figure.suptitle("Warm-start advantage by epoch budget and wave")
+        axis.set_xlabel("Wave position in run")
+        axis.set_ylabel("Initial MSE before training on wave")
+        axis.set_xticks((1, 10, 20, 30, 40, 50))
+        axis.grid(alpha=0.25)
+        axis.legend(title="Epochs trained on each previous wave")
     plt.show()
 
 
@@ -299,8 +235,7 @@ def main():
     torch.set_num_threads(CPU_THREADS)
     print(f"Running on {DEVICE} with {CPU_THREADS} CPU thread(s)")
     results = run_epoch_sweep()
-    plot_epoch_summary(results)
-    plot_advantage_heatmaps(results)
+    plot_initial_losses_by_wave(results)
 
 
 if __name__ == "__main__":
