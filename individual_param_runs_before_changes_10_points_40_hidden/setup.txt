@@ -1,0 +1,6 @@
+10 points per wave
+50 waves ordered
+100 runs
+50 epochs
+40 hidden size
+2 hidden layers

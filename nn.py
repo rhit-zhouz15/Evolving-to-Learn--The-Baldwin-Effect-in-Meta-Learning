@@ -11,8 +11,8 @@ class Network(nn.Module):
         self.network = nn.Sequential(
             nn.Linear(input_size, hidden_size),
             nn.Tanh(),
-            nn.Linear(hidden_size, hidden_size),
-            nn.Tanh(),
+            # nn.Linear(hidden_size, hidden_size),
+            # nn.Tanh(),
             nn.Linear(hidden_size, output_size)
         )
 
